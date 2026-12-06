@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
                 )
                 val camera = session.addCamera(config).fold(
                     { it },
-                    { error -> throw IllegalStateException("addCamera: $error") }
+                    { error, _ -> throw IllegalStateException("addCamera: $error") }
                 )
                 val stream = camera.stream
                 stream.start()
