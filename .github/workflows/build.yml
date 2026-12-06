@@ -21,7 +21,14 @@ jobs:
           gradle-version: 8.10.2
 
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee build.log
+
+      - name: Show errors as annotations
+        if: failure()
+        run: |
+          grep -E "^e: |What went wrong|error:|Could not|FAILURE" -A3 build.log | head -c 8000 | tr '\n' '|' | sed 's/%/%25/g' | while read -r l; do echo "::error title=BuildErrors::$l"; done
 
       - uses: actions/upload-artifact@v4
         with:
