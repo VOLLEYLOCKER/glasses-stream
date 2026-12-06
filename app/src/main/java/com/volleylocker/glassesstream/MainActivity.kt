@@ -162,6 +162,10 @@ class MainActivity : ComponentActivity() {
             colorButton.text = "Кольори: " + listOf("I420", "NV12", "NV21")[yuvMode]
         }
 
+        qualityButton = btn("") { qualityIdx = (qualityIdx + 1) % qualities.size; refreshQuality() }
+        fpsButton = btn("") { fpsIdx = (fpsIdx + 1) % fpsList.size; refreshQuality() }
+        refreshQuality()
+
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(160, 0, 0, 0))
@@ -175,6 +179,11 @@ class MainActivity : ComponentActivity() {
                 }
             })
             addView(btn("2. Старт відео з окулярів") { startStream() })
+            addView(qualityButton)
+            addView(fpsButton)
+            addView(btn("Якість: за замовчуванням (висока, 24 к/с)") {
+                qualityIdx = 2; fpsIdx = 2; refreshQuality()
+            })
             addView(colorButton)
             addView(btn("Стоп") { stopStream() })
             addView(TextView(this@MainActivity).apply {
@@ -193,6 +202,22 @@ class MainActivity : ComponentActivity() {
         )
 
         setContentView(root)
+    }
+
+    private lateinit var qualityButton: Button
+    private lateinit var fpsButton: Button
+    private val qualities = listOf(
+        "низька 360x640" to VideoQuality.LOW,
+        "середня 504x896" to VideoQuality.MEDIUM,
+        "висока 720x1280" to VideoQuality.HIGH
+    )
+    private val fpsList = listOf(7, 15, 24, 30)
+    private var qualityIdx = 2
+    private var fpsIdx = 2
+
+    private fun refreshQuality() {
+        qualityButton.text = "Якість: ${qualities[qualityIdx].first}"
+        fpsButton.text = "Кадри: ${fpsList[fpsIdx]} к/с"
     }
 
     private fun setStatus(text: String) {
@@ -267,8 +292,8 @@ class MainActivity : ComponentActivity() {
 
                 setStatus("Запускаю камеру…")
                 val config = StreamConfiguration(
-                    videoQuality = VideoQuality.HIGH,
-                    frameRate = 24
+                    videoQuality = qualities[qualityIdx].second,
+                    frameRate = fpsList[fpsIdx]
                 )
                 val camera = session.addCamera(config).fold(
                     { it },
