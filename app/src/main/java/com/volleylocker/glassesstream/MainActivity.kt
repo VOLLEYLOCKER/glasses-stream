@@ -238,8 +238,21 @@ class MainActivity : ComponentActivity() {
                     ?: throw IllegalStateException(
                         "createSession: ${created.errorOrNull()?.description}\nПристрої: ${devInfo()}"
                     )
+                var lastErr = ""
+                launch { session.state.collect { st -> setStatus("Сесія: $st $lastErr") } }
+                launch {
+                    session.errors.collect { er ->
+                        lastErr = "| помилка: ${er.description}"
+                        setStatus("Помилка сесії: ${er.description}")
+                    }
+                }
                 session.start()
-                session.state.first { it == DeviceSessionState.STARTED }
+                val ok = kotlinx.coroutines.withTimeoutOrNull(30000) {
+                    session.state.first { it == DeviceSessionState.STARTED }
+                }
+                if (ok == null) {
+                    throw IllegalStateException("Сесія не стартувала за 30с. Стан: ${session.state.value} $lastErr")
+                }
 
                 setStatus("Запускаю камеру…")
                 val config = StreamConfiguration(
