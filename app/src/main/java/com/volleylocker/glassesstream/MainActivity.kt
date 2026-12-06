@@ -199,9 +199,17 @@ class MainActivity : ComponentActivity() {
         status.text = text
     }
 
+    private var currentSession: com.meta.wearable.dat.core.session.DeviceSession? = null
+
+    private fun closeSession() {
+        try { currentSession?.stop() } catch (e: Throwable) { }
+        currentSession = null
+    }
+
     private fun stopStream() {
         streamJob?.cancel()
         streamJob = null
+        closeSession()
         setStatus("Зупинено")
     }
 
@@ -218,8 +226,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startStream() {
         streamJob?.cancel()
+        closeSession()
         streamJob = lifecycleScope.launch {
             try {
+                kotlinx.coroutines.delay(800)
                 setStatus("Запит дозволу камери в Meta AI…")
                 val deferred = CompletableDeferred<Unit>()
                 permissionDeferred = deferred
@@ -238,6 +248,7 @@ class MainActivity : ComponentActivity() {
                     ?: throw IllegalStateException(
                         "createSession: ${created.errorOrNull()?.description}\nПристрої: ${devInfo()}"
                     )
+                currentSession = session
                 var lastErr = ""
                 launch { session.state.collect { st -> setStatus("Сесія: $st $lastErr") } }
                 launch {
@@ -325,6 +336,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         streamJob?.cancel()
+        closeSession()
         super.onDestroy()
     }
 }
