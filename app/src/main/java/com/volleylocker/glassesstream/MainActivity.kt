@@ -25,7 +25,7 @@ import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.VideoFrame
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
-import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
+import com.meta.wearable.dat.core.selectors.SpecificDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import kotlinx.coroutines.CompletableDeferred
@@ -76,6 +76,19 @@ class MainActivity : ComponentActivity() {
             Wearables.initialize(this)
         } catch (e: Exception) {
             // уже ініціалізовано в цьому процесі — це нормально
+        }
+
+        // Метадані пристроїв оновлюються лише поки на них хтось підписаний
+        lifecycleScope.launch {
+            Wearables.devices.collect { ids ->
+                ids.forEach { id ->
+                    if (metaJobs[id] == null) {
+                        metaJobs[id] = launch {
+                            Wearables.devicesMetadata[id]?.collect { d -> meta[id] = d }
+                        }
+                    }
+                }
+            }
         }
 
         lifecycleScope.launch {
@@ -168,19 +181,16 @@ class MainActivity : ComponentActivity() {
         setStatus("Зупинено")
     }
 
-    private suspend fun devInfo(): String {
-        val ids = Wearables.devices.first()
-        if (ids.isEmpty()) return "[немає пристроїв]"
-        return ids.joinToString { id ->
-            val d = Wearables.devicesMetadata[id]?.value
-            "${d?.name}: link=${d?.linkState}, compat=${d?.compatibility}"
-        }
+    private val meta = java.util.concurrent.ConcurrentHashMap<com.meta.wearable.dat.core.types.DeviceIdentifier, com.meta.wearable.dat.core.types.Device>()
+    private val metaJobs = java.util.concurrent.ConcurrentHashMap<com.meta.wearable.dat.core.types.DeviceIdentifier, Job>()
+
+    private fun devInfo(): String {
+        if (meta.isEmpty()) return "[немає пристроїв]"
+        return meta.values.joinToString { d -> "${d.name}: link=${d.linkState}, compat=${d.compatibility}" }
     }
 
-    private suspend fun anyConnected(): Boolean =
-        Wearables.devices.first().any {
-            Wearables.devicesMetadata[it]?.value?.linkState == com.meta.wearable.dat.core.types.LinkState.CONNECTED
-        }
+    private fun connectedId(): com.meta.wearable.dat.core.types.DeviceIdentifier? =
+        meta.entries.firstOrNull { it.value.linkState == com.meta.wearable.dat.core.types.LinkState.CONNECTED }?.key
 
     private fun startStream() {
         streamJob?.cancel()
@@ -194,12 +204,12 @@ class MainActivity : ComponentActivity() {
 
                 setStatus("Створюю сесію з окулярами…")
                 var tries = 0
-                while (tries < 20 && !anyConnected()) {
+                while (tries < 30 && connectedId() == null) {
                     setStatus("Чекаю окуляри… ${devInfo()}")
                     kotlinx.coroutines.delay(1000)
                     tries++
                 }
-                val created = Wearables.createSession(AutoDeviceSelector())
+                val created = Wearables.createSession(SpecificDeviceSelector(connectedId() ?: throw IllegalStateException("Окуляри не підключені (link). ${devInfo()}")))
                 val session = created.getOrNull()
                     ?: throw IllegalStateException(
                         "createSession: ${created.errorOrNull()?.description}\nПристрої: ${devInfo()}"
