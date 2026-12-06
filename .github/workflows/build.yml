@@ -28,7 +28,8 @@ jobs:
       - name: Show errors as annotations
         if: failure()
         run: |
-          grep -E "^e: |What went wrong|error:|Could not|FAILURE" -A3 build.log | head -c 8000 | tr '\n' '|' | sed 's/%/%25/g' | while read -r l; do echo "::error title=BuildErrors::$l"; done
+          grep -E "^e: |What went wrong|Could not|FAILURE" -A3 build.log | head -c 7000 | tr '\n' '~' | sed 's/%/%25/g' > err.txt
+          echo "::error title=BuildErrors::$(cat err.txt)"
 
       - uses: actions/upload-artifact@v4
         with:
