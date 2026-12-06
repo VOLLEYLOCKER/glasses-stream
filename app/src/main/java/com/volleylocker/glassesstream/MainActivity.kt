@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
     private fun initSdk() {
         if (sdkStarted) return
         sdkStarted = true
+        startInfoLoop()
         try {
             Wearables.initialize(this)
         } catch (e: Exception) {
@@ -166,6 +167,10 @@ class MainActivity : ComponentActivity() {
         fpsButton = btn("") { fpsIdx = (fpsIdx + 1) % fpsList.size; refreshQuality() }
         refreshQuality()
 
+        recButton = btn("Запис на телефон: вимк") { toggleRecord() }
+        micButton = btn("Мікрофон окулярів: вимк") { toggleMic() }
+        blackButton = btn("Чорний екран (пауза): вимк") { toggleBlack() }
+
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(160, 0, 0, 0))
@@ -185,6 +190,9 @@ class MainActivity : ComponentActivity() {
                 qualityIdx = 2; fpsIdx = 2; refreshQuality()
             })
             addView(colorButton)
+            addView(recButton)
+            addView(micButton)
+            addView(blackButton)
             addView(btn("Стоп") { stopStream() })
             addView(TextView(this@MainActivity).apply {
                 setTextColor(Color.LTGRAY)
@@ -192,6 +200,18 @@ class MainActivity : ComponentActivity() {
                 text = "Торкнись картинки, щоб сховати/показати панель."
             })
         }
+        blackout = android.view.View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = android.view.View.GONE
+        }
+        root.addView(blackout, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        info = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            setPadding(16, 8, 16, 8)
+        }
+        root.addView(info, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         root.addView(
             panel,
             FrameLayout.LayoutParams(
@@ -202,6 +222,94 @@ class MainActivity : ComponentActivity() {
         )
 
         setContentView(root)
+    }
+
+    private lateinit var recButton: Button
+    private lateinit var micButton: Button
+    private lateinit var blackButton: Button
+    private lateinit var blackout: android.view.View
+    private lateinit var info: TextView
+    private var recorder: Recorder? = null
+    private var micOn = false
+    private var streamStartMs = 0L
+    private var lastFrameW = 0
+    private var lastFrameH = 0
+    private var fpsFrames = 0
+    private var fpsStamp = 0L
+    private var realFps = 0
+
+    private fun toggleBlack() {
+        val on = blackout.visibility != android.view.View.VISIBLE
+        blackout.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+        blackButton.text = "Чорний екран (пауза): " + if (on) "УВІМК" else "вимк"
+    }
+
+    private fun toggleRecord() {
+        if (recorder != null) {
+            val r = recorder
+            recorder = null
+            Thread { try { r?.stop() } catch (e: Throwable) { } }.start()
+            recButton.text = "Запис на телефон: вимк"
+            setStatus("Запис збережено: Movies/GlassesStream")
+            return
+        }
+        if (lastFrameW == 0) {
+            setStatus("Спочатку запусти відео (кнопка 2), потім запис.")
+            return
+        }
+        try {
+            recorder = Recorder(this, lastFrameW, lastFrameH, fpsList[fpsIdx])
+            recButton.text = "Запис на телефон: ЙДЕ (натисни, щоб зупинити)"
+        } catch (e: Throwable) {
+            setStatus("Не вдалося почати запис: $e")
+        }
+    }
+
+    private fun toggleMic() {
+        val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        if (!micOn) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    val dev = am.availableCommunicationDevices.firstOrNull {
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                    if (dev == null) { setStatus("Мікрофон окулярів недоступний (немає Bluetooth-каналу)"); return }
+                    am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                    am.setCommunicationDevice(dev)
+                } else {
+                    am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                    @Suppress("DEPRECATION") am.startBluetoothSco()
+                    @Suppress("DEPRECATION") am.isBluetoothScoOn = true
+                }
+                micOn = true
+                micButton.text = "Мікрофон окулярів: УВІМК"
+            } catch (e: Throwable) {
+                setStatus("Мікрофон: $e")
+            }
+        } else {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+                else @Suppress("DEPRECATION") am.stopBluetoothSco()
+                am.mode = android.media.AudioManager.MODE_NORMAL
+            } catch (e: Throwable) { }
+            micOn = false
+            micButton.text = "Мікрофон окулярів: вимк"
+        }
+    }
+
+    private fun startInfoLoop() {
+        lifecycleScope.launch {
+            while (true) {
+                val bm = getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
+                val phone = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val gl = meta.values.firstOrNull()?.batteryLevel?.takeIf { it > 0 }
+                val t = if (streamStartMs > 0) (System.currentTimeMillis() - streamStartMs) / 1000 else 0
+                val tt = "%02d:%02d:%02d".format(t / 3600, (t / 60) % 60, t % 60)
+                val rec = if (recorder != null) " | ●REC" else ""
+                info.text = "⏱ $tt | окуляри: ${gl?.let { "$it%" } ?: "?"} | телефон: $phone% | ${lastFrameW}x$lastFrameH ${realFps}к/с$rec"
+                kotlinx.coroutines.delay(1000)
+            }
+        }
     }
 
     private lateinit var qualityButton: Button
@@ -232,6 +340,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopStream() {
+        if (recorder != null) toggleRecord()
+        streamStartMs = 0
         streamJob?.cancel()
         streamJob = null
         closeSession()
@@ -255,6 +365,7 @@ class MainActivity : ComponentActivity() {
         streamJob = lifecycleScope.launch {
             try {
                 kotlinx.coroutines.delay(800)
+                streamStartMs = System.currentTimeMillis()
                 setStatus("Запит дозволу камери в Meta AI…")
                 val deferred = CompletableDeferred<Unit>()
                 permissionDeferred = deferred
@@ -318,7 +429,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         val bmp = withContext(Dispatchers.Default) { yuvToBitmap(frame) } ?: return
-        image.setImageBitmap(bmp)
+        if (blackout.visibility != android.view.View.VISIBLE) image.setImageBitmap(bmp)
+        lastFrameW = frame.width
+        lastFrameH = frame.height
+        recorder?.write(bmp)
+        fpsFrames++
+        val now = System.currentTimeMillis()
+        if (now - fpsStamp >= 1000) { realFps = fpsFrames; fpsFrames = 0; fpsStamp = now }
         frameCount++
         if (frameCount % 60L == 1L) {
             setStatus("Відео йде: ${frame.width}x${frame.height}, кадрів: $frameCount")
