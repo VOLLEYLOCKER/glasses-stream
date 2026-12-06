@@ -168,6 +168,20 @@ class MainActivity : ComponentActivity() {
         setStatus("Зупинено")
     }
 
+    private suspend fun devInfo(): String {
+        val ids = Wearables.devices.first()
+        if (ids.isEmpty()) return "[немає пристроїв]"
+        return ids.joinToString { id ->
+            val d = Wearables.devicesMetadata[id]?.value
+            "${d?.name}: link=${d?.linkState}, compat=${d?.compatibility}"
+        }
+    }
+
+    private suspend fun anyConnected(): Boolean =
+        Wearables.devices.first().any {
+            Wearables.devicesMetadata[it]?.value?.linkState == com.meta.wearable.dat.core.types.LinkState.CONNECTED
+        }
+
     private fun startStream() {
         streamJob?.cancel()
         streamJob = lifecycleScope.launch {
@@ -179,7 +193,17 @@ class MainActivity : ComponentActivity() {
                 deferred.await()
 
                 setStatus("Створюю сесію з окулярами…")
-                val session = Wearables.createSession(AutoDeviceSelector()).getOrThrow()
+                var tries = 0
+                while (tries < 20 && !anyConnected()) {
+                    setStatus("Чекаю окуляри… ${devInfo()}")
+                    kotlinx.coroutines.delay(1000)
+                    tries++
+                }
+                val created = Wearables.createSession(AutoDeviceSelector())
+                val session = created.getOrNull()
+                    ?: throw IllegalStateException(
+                        "createSession: ${created.errorOrNull()?.description}\nПристрої: ${devInfo()}"
+                    )
                 session.start()
                 session.state.first { it == DeviceSessionState.STARTED }
 
