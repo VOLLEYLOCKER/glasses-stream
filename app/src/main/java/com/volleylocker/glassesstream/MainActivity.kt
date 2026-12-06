@@ -72,6 +72,30 @@ class MainActivity : ComponentActivity() {
 
         buildUi()
 
+        // Як в офіційному прикладі Meta: спочатку дозволи Bluetooth, потім initialize
+        btLauncher.launch(
+            arrayOf(
+                android.Manifest.permission.BLUETOOTH,
+                android.Manifest.permission.BLUETOOTH_CONNECT,
+                android.Manifest.permission.INTERNET
+            )
+        )
+    }
+
+    private val btLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result[android.Manifest.permission.BLUETOOTH_CONNECT] == false) {
+            setStatus("Не дано дозвіл «Пристрої поблизу» (Bluetooth). Дозволь у налаштуваннях застосунку.")
+        }
+        initSdk()
+    }
+
+    private var sdkStarted = false
+
+    private fun initSdk() {
+        if (sdkStarted) return
+        sdkStarted = true
         try {
             Wearables.initialize(this)
         } catch (e: Exception) {
