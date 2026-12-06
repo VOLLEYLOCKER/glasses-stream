@@ -13,7 +13,7 @@ import android.provider.MediaStore
 import android.view.Surface
 
 /** Пише картинки (Bitmap) у MP4 (H.264) в Movies/GlassesStream. Без звуку. */
-class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int, private val withAudio: Boolean) {
+class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int, private val withAudio: Boolean, private val glassesMic: Boolean) {
     private val w = width and 1.inv()
     private val h = height and 1.inv()
     private val codec: MediaCodec
@@ -70,7 +70,7 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int, priv
             val minBuf = android.media.AudioRecord.getMinBufferSize(
                 rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
             val rec = android.media.AudioRecord(
-                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate,
+                (if (glassesMic) android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION else android.media.MediaRecorder.AudioSource.MIC), rate,
                 android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
                 minBuf * 4)
             if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) { rec.release(); return }
