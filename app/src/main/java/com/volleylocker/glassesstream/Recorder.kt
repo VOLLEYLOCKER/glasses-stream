@@ -13,7 +13,7 @@ import android.provider.MediaStore
 import android.view.Surface
 
 /** Пише картинки (Bitmap) у MP4 (H.264) в Movies/GlassesStream. Без звуку. */
-class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
+class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int, private val withAudio: Boolean) {
     private val w = width and 1.inv()
     private val h = height and 1.inv()
     private val codec: MediaCodec
@@ -23,6 +23,15 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
     private val pfd: android.os.ParcelFileDescriptor
     private val thread: Thread
     @Volatile private var finished = false
+    private val base0 = System.nanoTime() / 1000
+    private val lock = Object()
+    private var videoTrack = -1
+    private var audioTrack = -1
+    private var muxStarted = false
+    @Volatile private var audioRunning = false
+    private var audioRecord: android.media.AudioRecord? = null
+    private var audioCodec: MediaCodec? = null
+    private var audioThread: Thread? = null
     val name: String
 
     init {
@@ -50,7 +59,100 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
         surface = codec.createInputSurface()
         codec.start()
 
+        if (withAudio) startAudio()
         thread = Thread { drain() }.apply { start() }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startAudio() {
+        try {
+            val rate = 44100
+            val minBuf = android.media.AudioRecord.getMinBufferSize(
+                rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
+            val rec = android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate,
+                android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 4)
+            if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) { rec.release(); return }
+            val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            val ac = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            ac.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            ac.start()
+            audioRecord = rec
+            audioCodec = ac
+            audioRunning = true
+            rec.startRecording()
+            audioThread = Thread { audioLoop(rec, ac) }.apply { start() }
+        } catch (e: Throwable) {
+            audioRunning = false
+            audioRecord = null
+            audioCodec = null
+        }
+    }
+
+    private fun maybeStartMuxer() {
+        synchronized(lock) {
+            if (muxStarted) return
+            if (videoTrack >= 0 && (audioCodec == null || audioTrack >= 0)) {
+                muxer.start()
+                muxStarted = true
+                lock.notifyAll()
+            }
+        }
+    }
+
+    private fun audioLoop(rec: android.media.AudioRecord, ac: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        val pcm = ByteArray(4096)
+        var eosSent = false
+        try {
+            while (true) {
+                if (!eosSent) {
+                    val ii = ac.dequeueInputBuffer(10_000)
+                    if (ii >= 0) {
+                        val ib = ac.getInputBuffer(ii)!!
+                        if (audioRunning) {
+                            val n = rec.read(pcm, 0, minOf(pcm.size, ib.capacity()))
+                            val pts = System.nanoTime() / 1000 - base0
+                            if (n > 0) {
+                                ib.clear(); ib.put(pcm, 0, n)
+                                ac.queueInputBuffer(ii, 0, n, pts, 0)
+                            } else ac.queueInputBuffer(ii, 0, 0, pts, 0)
+                        } else {
+                            ac.queueInputBuffer(ii, 0, 0, System.nanoTime() / 1000 - base0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosSent = true
+                        }
+                    }
+                }
+                val oi = ac.dequeueOutputBuffer(info, 10_000)
+                when {
+                    oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        synchronized(lock) { audioTrack = muxer.addTrack(ac.outputFormat) }
+                        maybeStartMuxer()
+                    }
+                    oi >= 0 -> {
+                        val buf = ac.getOutputBuffer(oi)
+                        if (buf != null && info.size > 0 &&
+                            (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            synchronized(lock) {
+                                while (!muxStarted && !finished) lock.wait(50)
+                                if (muxStarted) {
+                                    buf.position(info.offset); buf.limit(info.offset + info.size)
+                                    muxer.writeSampleData(audioTrack, buf, info)
+                                }
+                            }
+                        }
+                        ac.releaseOutputBuffer(oi, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+        }
     }
 
     private fun drain() {
@@ -62,8 +164,9 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
                 val i = codec.dequeueOutputBuffer(info, 10_000)
                 when {
                     i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        track = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
+                        synchronized(lock) { videoTrack = muxer.addTrack(codec.outputFormat) }
+                        track = videoTrack
+                        maybeStartMuxer()
                     }
                     i >= 0 -> {
                         val buf = codec.getOutputBuffer(i)
@@ -71,10 +174,15 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
                             (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
                         ) {
                             if (base < 0) base = info.presentationTimeUs
-                            info.presentationTimeUs -= base
+                            // відео та звук на одній шкалі часу: від старту запису
+                            info.presentationTimeUs = (info.presentationTimeUs - base) +
+                                (firstVideoOffset(base))
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
-                            muxer.writeSampleData(track, buf, info)
+                            synchronized(lock) {
+                                while (!muxStarted && !finished) lock.wait(50)
+                                if (muxStarted) muxer.writeSampleData(track, buf, info)
+                            }
                         }
                         codec.releaseOutputBuffer(i, false)
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
@@ -88,6 +196,12 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
         }
     }
 
+    private var vOffset = -1L
+    private fun firstVideoOffset(base: Long): Long {
+        if (vOffset < 0) vOffset = maxOf(0L, base / 1 - base0).let { 0L } // відео стартує з 0
+        return vOffset
+    }
+
     fun write(bmp: Bitmap) {
         try {
             val c = surface.lockCanvas(null)
@@ -98,6 +212,10 @@ class Recorder(private val ctx: Context, width: Int, height: Int, fps: Int) {
     }
 
     fun stop() {
+        audioRunning = false
+        audioThread?.join(3000)
+        try { audioRecord?.stop(); audioRecord?.release() } catch (e: Throwable) { }
+        try { audioCodec?.stop(); audioCodec?.release() } catch (e: Throwable) { }
         try { codec.signalEndOfInputStream() } catch (e: Throwable) { }
         thread.join(3000)
         try { muxer.stop() } catch (e: Throwable) { }

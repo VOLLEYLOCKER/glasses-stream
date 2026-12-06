@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
             arrayOf(
                 android.Manifest.permission.BLUETOOTH,
                 android.Manifest.permission.BLUETOOTH_CONNECT,
+                android.Manifest.permission.RECORD_AUDIO,
                 android.Manifest.permission.INTERNET
             )
         )
@@ -258,7 +259,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         try {
-            recorder = Recorder(this, lastFrameW, lastFrameH, fpsList[fpsIdx])
+            recorder = Recorder(this, lastFrameW, lastFrameH, fpsList[fpsIdx],
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
             recButton.text = "Запис на телефон: ЙДЕ (натисни, щоб зупинити)"
         } catch (e: Throwable) {
             setStatus("Не вдалося почати запис: $e")
